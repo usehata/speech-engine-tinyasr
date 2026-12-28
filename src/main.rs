@@ -13,9 +13,10 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-const HELP: &str = "speech-engine-tinyasr: speech to text with tinyasr
+const HELP: &str = r#"speech-engine-tinyasr: speech to text with tinyasr
 
   speech-engine-tinyasr --lang <code|auto> [--phrase <words>]... < audio > text
+  speech-engine-tinyasr --live --lang <code|auto> [--phrase <words>]... < audio as it is spoken > lines
   speech-engine-tinyasr --describe
 
 The audio comes on standard input: mono, 16 kHz, signed 16-bit little-endian samples, no header.
@@ -23,6 +24,9 @@ The text goes to standard output, in UTF-8. What went wrong goes to standard err
 
   --lang <code>     the language spoken, or auto to have it told from the speech
   --phrase <words>  a name or a term to listen for; may be given many times
+  --live            write the text while the audio still comes: a line of JSON whenever it changes,
+                    {"text": what will not change any more, "open": what still may}, and when the audio
+                    ends, {"final": the whole text, recognised once more from all of the recording}
   --describe        say what this engine is and which languages it has here, as JSON, and stop
   --models <dir>    where the model files are (default: the folder this program is in)
   --threads <n>     threads to work on (default 4)
@@ -34,7 +38,7 @@ tinylid.bin. A language is recognised when a pack that has it is in the folder.
 
 This program comes with ABSOLUTELY NO WARRANTY. It is free software, and you are welcome to redistribute it
 under the GNU General Public License, version 3 or later: see --license.
-";
+"#;
 
 const LICENSE: &str = include_str!("../LICENSE");
 const SOURCE: &str = "https://github.com/usehata/speech-engine-tinyasr";
@@ -67,7 +71,7 @@ fn json(text: &str) -> String {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let (mut lang, mut dir, mut describe) = (None, None, false);
+    let (mut lang, mut dir, mut describe, mut live) = (None, None, false, false);
     let (mut beam, mut threads, mut phrases) = (tinyasr::DEFAULT_BEAM, 4usize, Vec::<String>::new());
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().unwrap_or_else(|| fail(format!("{name} needs a value")));
@@ -78,6 +82,7 @@ fn main() {
             "--beam" => beam = value("--beam").parse().unwrap_or_else(|_| fail("--beam takes a number")),
             "--threads" => threads = value("--threads").parse().unwrap_or_else(|_| fail("--threads takes a number")),
             "--describe" => describe = true,
+            "--live" => live = true,
             "--license" => {
                 print!("{LICENSE}");
                 return;
@@ -113,7 +118,7 @@ fn main() {
     if describe {
         let langs: Vec<String> = all.iter().map(|l| json(l)).collect();
         println!(
-            "{{\"protocol\":1,\"name\":\"TinyASR\",\"version\":{},\"license\":\"GPL-3.0-or-later\",\"source\":{},\"languages\":[{}],\"auto\":{},\"phrases\":true}}",
+            "{{\"protocol\":1,\"name\":\"TinyASR\",\"version\":{},\"license\":\"GPL-3.0-or-later\",\"source\":{},\"languages\":[{}],\"auto\":{},\"phrases\":true,\"live\":true}}",
             json(env!("CARGO_PKG_VERSION")),
             json(SOURCE),
             langs.join(","),
@@ -126,9 +131,13 @@ fn main() {
     if loaded.is_empty() {
         fail(format!("no language pack with silero_vad.onnx in {}", dir.display()));
     }
-    let mut bytes = Vec::new();
-    std::io::stdin().lock().read_to_end(&mut bytes).unwrap_or_else(|e| fail(format!("the audio could not be read: {e}")));
-    let audio: Vec<f32> = bytes.chunks_exact(2).map(|s| f32::from(i16::from_le_bytes([s[0], s[1]])) / 32768.0).collect();
+    let mut input = Input { bytes: Vec::new() };
+    let mut audio: Vec<f32> = Vec::new();
+    let mut more = true;
+    // To write while the audio comes only as much is awaited as tells the language; else all of it
+    while more && !(live && (lang != "auto" || audio.len() >= LANGUAGE_IN)) {
+        more = input.read(&mut audio);
+    }
 
     let lang = if lang == "auto" {
         if !lid.is_file() {
@@ -154,23 +163,99 @@ fn main() {
     let (mut models, _) = loaded.swap_remove(at);
     models.set_threads(threads.max(1));
 
-    let mut recording = tinyasr::Transcription::new(&models, &lang, beam.max(1)).unwrap_or_else(|e| fail(e));
-    if !phrases.is_empty() {
-        let phrases: Vec<&str> = phrases.iter().map(String::as_str).collect();
-        recording.set_context_phrases(&phrases, 0.0);
+    let phrases: Vec<&str> = phrases.iter().map(String::as_str).collect();
+    if live {
+        let mut session = tinyasr::Session::new(&models, &lang, tinyasr::Options { beam: beam.max(1), ..Default::default() }).unwrap_or_else(|e| fail(e));
+        session.set_context_phrases(&phrases, 0.0);
+        let (mut settled, mut shown, mut given) = (String::new(), String::new(), 0);
+        loop {
+            let mut open = None;
+            for event in session.push(&audio[given..]) {
+                match event {
+                    tinyasr::Event::Commit(words) => write(&mut settled, &words),
+                    tinyasr::Event::Replace(words) => {
+                        settled.clear();
+                        write(&mut settled, &words);
+                    }
+                    tinyasr::Event::Partial { open: sure, tail } => {
+                        // Read together with what stands before it, so that a word joined to the last one is
+                        let mut whole = settled.clone();
+                        write(&mut whole, &sure);
+                        write(&mut whole, &tail);
+                        open = Some(whole);
+                    }
+                    tinyasr::Event::Eou { .. } => {}
+                }
+            }
+            given = audio.len();
+            if let Some(whole) = open {
+                let rest = whole.strip_prefix(settled.as_str()).unwrap_or("");
+                let line = format!("{{\"text\":{},\"open\":{}}}", json(&settled), json(rest));
+                if line != shown {
+                    say(&line);
+                    shown = line;
+                }
+            }
+            if !more {
+                break;
+            }
+            more = input.read(&mut audio);
+        }
+        say(&format!("{{\"final\":{}}}", json(&whole(&models, &lang, beam, &phrases, &audio))));
+        return;
     }
-    recording.push(&audio);
+    say(&whole(&models, &lang, beam, &phrases, &audio));
+}
+
+/// As much speech as the language is told from while more of it comes: three seconds
+const LANGUAGE_IN: usize = 48_000;
+
+/// The samples on standard input, as they come
+struct Input {
+    /// A byte of a sample whose other byte has not come yet
+    bytes: Vec<u8>,
+}
+
+impl Input {
+    /// Waits for some more; false when there is no more
+    fn read(&mut self, audio: &mut Vec<f32>) -> bool {
+        let mut buffer = [0u8; 65536];
+        let n = std::io::stdin().lock().read(&mut buffer).unwrap_or_else(|e| fail(format!("the audio could not be read: {e}")));
+        self.bytes.extend_from_slice(&buffer[..n]);
+        let whole = self.bytes.len() / 2 * 2;
+        audio.extend(self.bytes.drain(..whole).collect::<Vec<u8>>().chunks_exact(2).map(|s| f32::from(i16::from_le_bytes([s[0], s[1]])) / 32768.0));
+        n > 0
+    }
+}
+
+fn write(text: &mut String, words: &[tinyasr::Word]) {
+    for word in words {
+        if !word.join && !text.is_empty() && !text.ends_with('\n') {
+            text.push(' ');
+        }
+        text.push_str(&word.text);
+    }
+}
+
+/// A line on standard output, at once. Nobody reading it any more is the end of the work
+fn say(line: &str) {
+    let mut out = std::io::stdout().lock();
+    if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
+        std::process::exit(0);
+    }
+}
+
+/// The text of a finished recording
+fn whole(models: &tinyasr::Models, lang: &str, beam: usize, phrases: &[&str], audio: &[f32]) -> String {
+    let mut recording = tinyasr::Transcription::new(models, lang, beam.max(1)).unwrap_or_else(|e| fail(e));
+    if !phrases.is_empty() {
+        recording.set_context_phrases(phrases, 0.0);
+    }
+    recording.push(audio);
     recording.finish();
     let mut text = String::new();
     for piece in &mut recording {
-        for word in piece {
-            if !word.join && !text.is_empty() && !text.ends_with('\n') {
-                text.push(' ');
-            }
-            text.push_str(&word.text);
-        }
+        write(&mut text, &piece);
     }
-    let mut out = std::io::stdout().lock();
-    let _ = out.write_all(text.trim().as_bytes());
-    let _ = out.write_all(b"\n");
+    text.trim().to_string()
 }

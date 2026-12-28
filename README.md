@@ -21,10 +21,15 @@ The audio is mono, 16 kHz, signed 16-bit little-endian samples with no header.
 |---|---|
 | `--lang <code>` | the language spoken, or `auto` to have it told from the speech |
 | `--phrase <words>` | a name or a term to listen for; may be given many times |
+| `--live` | write the text while the audio still comes, see below |
 | `--describe` | what this engine is and which languages it has here, as JSON |
 | `--models <dir>` | where the model files are (default: the folder the engine is in) |
 | `--threads <n>`, `--beam <n>` | threads to work on (4), beam width (4; 1 is fastest) |
 | `--license` | print the license |
+
+With `--live` the audio is given as it is spoken, and a line of JSON comes whenever the text changes:
+`{"text": …, "open": …}`, what will not change any more and what still may. When the audio ends, the whole
+recording is recognised once more and the last line is `{"final": …}`.
 
 ## Models
 

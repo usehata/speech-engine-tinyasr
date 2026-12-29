@@ -8,9 +8,14 @@
  "models": "https://huggingface.co/TelegramMessenger/TinyASR",
  "program": {
   "macos-arm64": {
-   "url": "https://github.com/usehata/speech-engine-tinyasr/releases/download/v0.2.0/speech-engine-tinyasr-macos-arm64.tar.gz",
-   "sha256": "50ed4a3fd7ba77e7c18888715e9749d6266a7f5ba4d309a40264555595888cdc",
-   "bytes": 603604
+   "url": "https://github.com/usehata/speech-engine-tinyasr/releases/download/v0.2.1/speech-engine-tinyasr-macos-universal.tar.gz",
+   "sha256": "998da385e65f333bd6da33855628c09201aef0918600fee480c35a1f0df1a16b",
+   "bytes": 1314812
+  },
+  "macos-x86_64": {
+   "url": "https://github.com/usehata/speech-engine-tinyasr/releases/download/v0.2.1/speech-engine-tinyasr-macos-universal.tar.gz",
+   "sha256": "998da385e65f333bd6da33855628c09201aef0918600fee480c35a1f0df1a16b",
+   "bytes": 1314812
   }
  },
  "always": [

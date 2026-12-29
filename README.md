@@ -43,7 +43,7 @@ with checksums. Their float32 checkpoints and training scripts are in the same p
 
 ```
 cargo build --release     # target/release/speech-engine-tinyasr
-./release.sh              # the archive an app installs: engine, LICENSE, README.md
+./release.sh              # the archive an app installs: engine for Apple Silicon and Intel, LICENSE, README.md
 ```
 
 No dependencies but tinyasr, whose source is in `tinyasr/`: a copy of `dkaraush/tinyasr` at commit
